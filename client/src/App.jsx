@@ -1,8 +1,10 @@
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import "./App.css";
 
 function App() {
+  const API_URL = import.meta.env.VITE_API_URL;
+
   // Group state
   const [friends, setFriends] = useState([]);
   const [friendName, setFriendName] = useState("");
@@ -13,8 +15,40 @@ function App() {
   const [paidBy, setPaidBy] = useState("");
   const [expenses, setExpenses] = useState([]);
 
+  // Loading state
+  const [loading, setLoading] = useState(true);
+
+  // Load friends and expenses from MongoDB
+  useEffect(() => {
+    async function loadData() {
+      try {
+        const [peopleResponse, expensesResponse] = await Promise.all([
+          fetch(`${API_URL}/api/people`),
+          fetch(`${API_URL}/api/expenses`),
+        ]);
+
+        if (!peopleResponse.ok || !expensesResponse.ok) {
+          throw new Error("Failed to load data");
+        }
+
+        const peopleData = await peopleResponse.json();
+        const expensesData = await expensesResponse.json();
+
+        setFriends(peopleData.people);
+        setExpenses(expensesData.expenses);
+      } catch (error) {
+        console.error("Loading error:", error);
+        alert("Unable to load data from server.");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    loadData();
+  }, []);
+
   // Add friend
-  function addFriend() {
+  async function addFriend() {
     const name = friendName.trim();
 
     if (!name) {
@@ -29,19 +63,37 @@ function App() {
 
     if (
       friends.some(
-        (friend) => friend.toLowerCase() === name.toLowerCase()
+        (friend) => friend.name.toLowerCase() === name.toLowerCase()
       )
     ) {
       alert("This friend is already added");
       return;
     }
 
-    setFriends([...friends, name]);
-    setFriendName("");
+    try {
+      const response = await fetch(`${API_URL}/api/people`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Failed to add friend");
+      }
+
+      setFriends((previousFriends) => [...previousFriends, data.person]);
+      setFriendName("");
+    } catch (error) {
+      alert(error.message);
+    }
   }
 
   // Add expense
-  function addExpense() {
+  async function addExpense() {
     if (friends.length < 2) {
       alert("Please add at least 2 friends first");
       return;
@@ -66,52 +118,125 @@ function App() {
       return;
     }
 
-    const newExpense = {
-      id: Date.now(),
-      description: description.trim(),
-      amount: Number(amount),
-      paidBy,
-    };
+    try {
+      const response = await fetch(`${API_URL}/api/expenses`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          description: description.trim(),
+          amount: Number(amount),
+          paidBy,
+        }),
+      });
 
-    setExpenses([...expenses, newExpense]);
+      const data = await response.json();
 
-    // Reset form
-    setDescription("");
-    setAmount("");
-    setPaidBy("");
+      if (!response.ok) {
+        throw new Error(data.message || "Failed to add expense");
+      }
+
+      setExpenses((previousExpenses) => [
+        data.expense,
+        ...previousExpenses,
+      ]);
+
+      setDescription("");
+      setAmount("");
+      setPaidBy("");
+    } catch (error) {
+      alert(error.message);
+    }
+  }
+
+  // Delete friend and their expenses
+  async function deleteFriend(id) {
+    const confirmDelete = window.confirm(
+      "Are you sure? This will also delete expenses paid by this person."
+    );
+
+    if (!confirmDelete) return;
+
+    try {
+      const response = await fetch(`${API_URL}/api/people/${id}`, {
+        method: "DELETE",
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Failed to delete friend");
+      }
+
+      setFriends((previousFriends) =>
+        previousFriends.filter((friend) => friend._id !== id)
+      );
+
+      setExpenses((previousExpenses) =>
+        previousExpenses.filter((expense) => expense.paidBy?._id !== id)
+      );
+
+      if (paidBy === id) {
+        setPaidBy("");
+      }
+    } catch (error) {
+      alert(error.message);
+    }
   }
 
   // Delete expense
-  function deleteExpense(id) {
-    const updatedExpenses = expenses.filter(
-      (expense) => expense.id !== id
-    );
+  async function deleteExpense(id) {
+    try {
+      const response = await fetch(`${API_URL}/api/expenses/${id}`, {
+        method: "DELETE",
+      });
 
-    setExpenses(updatedExpenses);
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Failed to delete expense");
+      }
+
+      setExpenses((previousExpenses) =>
+        previousExpenses.filter((expense) => expense._id !== id)
+      );
+    } catch (error) {
+      alert(error.message);
+    }
   }
 
   // Calculate total spent
   const totalSpent = expenses.reduce(
-    (total, expense) => total + expense.amount,
+    (total, expense) => total + Number(expense.amount),
     0
   );
 
-  // Calculate equal share per person
+  // Calculate equal share
   const equalShare =
     friends.length > 0 ? totalSpent / friends.length : 0;
 
-  // Calculate each person's balance
+  // Calculate balances
   const balances = friends.map((friend) => {
     const totalPaid = expenses
-      .filter((expense) => expense.paidBy === friend)
-      .reduce((total, expense) => total + expense.amount, 0);
+      .filter((expense) => expense.paidBy?._id === friend._id)
+      .reduce((total, expense) => total + Number(expense.amount), 0);
 
     return {
-      name: friend,
+      id: friend._id,
+      name: friend.name,
       paid: totalPaid,
       balance: totalPaid - equalShare,
     };
   });
+
+  if (loading) {
+    return (
+      <div className="app">
+        <p className="empty-message">Loading SplitEasy...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="app">
@@ -144,9 +269,16 @@ function App() {
             {friends.length === 0 ? (
               <p className="empty-message">No friends added yet.</p>
             ) : (
-              friends.map((friend, index) => (
-                <div className="friend-item" key={index}>
-                  {friend}
+              friends.map((friend) => (
+                <div className="friend-item" key={friend._id}>
+                  <span>{friend.name}</span>
+
+                  <button
+                    className="delete-button"
+                    onClick={() => deleteFriend(friend._id)}
+                  >
+                    Delete
+                  </button>
                 </div>
               ))
             )}
@@ -186,9 +318,9 @@ function App() {
             >
               <option value="">Who paid?</option>
 
-              {friends.map((friend, index) => (
-                <option key={index} value={friend}>
-                  {friend}
+              {friends.map((friend) => (
+                <option key={friend._id} value={friend._id}>
+                  {friend.name}
                 </option>
               ))}
             </select>
@@ -222,7 +354,7 @@ function App() {
             </p>
           ) : (
             balances.map((person) => (
-              <div className="expense-item" key={person.name}>
+              <div className="expense-item" key={person.id}>
                 <div>
                   <h3>{person.name}</h3>
                   <p>
@@ -261,20 +393,20 @@ function App() {
             </p>
           ) : (
             expenses.map((expense) => (
-              <div className="expense-item" key={expense.id}>
+              <div className="expense-item" key={expense._id}>
                 <div>
                   <h3>{expense.description}</h3>
-                  <p>Paid by {expense.paidBy}</p>
+                  <p>Paid by {expense.paidBy?.name || "Unknown"}</p>
                 </div>
 
                 <div className="expense-actions">
                   <strong>
-                    ₹{expense.amount.toLocaleString("en-IN")}
+                    ₹{Number(expense.amount).toLocaleString("en-IN")}
                   </strong>
 
                   <button
                     className="delete-button"
-                    onClick={() => deleteExpense(expense.id)}
+                    onClick={() => deleteExpense(expense._id)}
                   >
                     Delete
                   </button>
